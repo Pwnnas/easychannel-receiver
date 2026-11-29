@@ -166,7 +166,7 @@
         const context = cast.framework.CastReceiverContext.getInstance();
         const playerManager = context.getPlayerManager();
         // Sent in CAPABILITIES so the sender's log shows which receiver a (possibly cached) TV runs.
-        const RECEIVER_VERSION = 2026111701;
+        const RECEIVER_VERSION = 2026112901;
         // Older Chromecasts (gen 1-3: no HEVC, 512 MB, weak GPU) and 1 GB / 1080p-only Android TV
         // sticks (e.g. Xiaomi TV Stick HD, Mi TV Stick) get a lighter overlay without channel logos
         // and a smaller Shaka MSE buffer so 1080p50 streams stay within RAM without OOM/stalling.
@@ -419,6 +419,9 @@
         let vodCodecReported = false;
         // A live channel reached PLAYING since its LOAD: later errors are not about the codec.
         let livePlayed = false;
+        // True once the phone's live proxy answered HTTP 410 (channel switch or stop in progress);
+        // suppresses the stale stream's error overlay, report, and follow-up 905 until the next LOAD.
+        let liveProxyRetired = false;
         // An older Chromecast given a format it cannot show (1080i) may buffer for good instead of
         // failing. A doubted live format that has not started moving by then counts as a failure.
         const DOUBTED_STALL_MS = 20000;
@@ -626,7 +629,7 @@
         }
         // Media and load failures that a decoder unable to handle the format produces. Network and
         // segment errors (3xx) are not blamed on the codec: the sender retries those.
-        const CODEC_ERROR_CODES = [100, 102, 104, 110, 905];
+        const CODEC_ERROR_CODES = [100, 102, 104, 110, 420, 905];
         // true/false from the device itself, undefined when it cannot be asked. Asked at 1080p
         // (level 4.1): a 1080p-only HEVC device would answer "no" for 4K and be blamed for the codec.
         function canDecodeHevc() {
@@ -770,6 +773,7 @@
             vodCodecWarningTimer = null;
             vodCodecReported = false;
             livePlayed = false;
+            liveProxyRetired = false;
             cachedVideoEl = null;
             if (loadCompleteTimer) clearTimeout(loadCompleteTimer);
             loadCompleteTimer = null;
@@ -941,6 +945,7 @@
         });
 
         // Apply per-load playback & buffer tuning dynamically (covers devices detected as lite after context.start).
+        const VOD_SHAKA_RETRY = { maxAttempts: 4, baseDelay: 1000, backoffFactor: 2, timeout: 45000 };
         if (typeof playerManager.setMediaPlaybackInfoHandler === 'function') {
             playerManager.setMediaPlaybackInfoHandler((loadRequestData, config) => {
                 refreshLiteDevice();
@@ -948,9 +953,9 @@
                 const isVod = customData?.vod === true;
                 config.autoResumeDuration = isVod ? 3 : 2;
                 if (LITE_DEVICE) {
-                    config.shakaConfig = { streaming: { bufferingGoal: 8, rebufferingGoal: 2, bufferBehind: 2 } };
+                    config.shakaConfig = { streaming: Object.assign({ bufferingGoal: 8, rebufferingGoal: 2, bufferBehind: 2 }, isVod ? { retryParameters: VOD_SHAKA_RETRY } : {}) };
                 } else if (isVod) {
-                    config.shakaConfig = { streaming: { bufferingGoal: 12, rebufferingGoal: 2, bufferBehind: 15 } };
+                    config.shakaConfig = { streaming: { bufferingGoal: 12, rebufferingGoal: 2, bufferBehind: 15, retryParameters: VOD_SHAKA_RETRY } };
                 }
                 return config;
             });
@@ -1253,19 +1258,29 @@
             const errCodeNum = Number(event.detailedErrorCode);
             const errDetail = event.detailedErrorCode || event.reason || tr('unknown');
             const overlayTitle = (titleEl || document.getElementById('channel-title')).textContent || 'EasyChannel IPTV';
-            if (vodCodecReported) {
-                // Follow-up errors of a format failure already explained to the sender.
+            if (vodCodecReported || liveProxyRetired) {
+                // Follow-up errors of a format failure or a retired live proxy stream.
+                return;
+            }
+            let netDetail = {};
+            try { netDetail = errorDetail(event && event.error); } catch (_) {}
+            if (!currentIsVod && netDetail.http === 410) {
+                // Phone proxy retired the previous channel's token during zap or stop.
+                liveProxyRetired = true;
                 return;
             }
             // Live decode failures show up as segment errors (310, 410) as well, so for live any error
             // before the first PLAYING counts once the device has doubted the format.
             // For direct VOD (!currentVodGateway), generic load error 905 can be caused by provider
-            // HTTP redirects or missing CORS headers; if the codec itself is supported without size,
-            // let the sender fall back to VodGateway instead of permanently blaming the codec.
+            // HTTP redirects or missing CORS headers; for gateway VOD, Shaka 420 when codecOnlySupported
+            // is true comes from unsupported Dolby audio rather than video resolution, so let the sender
+            // fall back to VodGateway / universal AAC instead of permanently blaming the video codec.
             const directLoadNetworkAmbiguous = currentIsVod && !currentVodGateway && errCodeNum === 905 &&
                 vodCodecWarning && vodCodecWarning.codecOnlySupported === true;
+            const dashAudioCodecAmbiguous = currentIsVod && currentVodGateway && errCodeNum === 420 &&
+                vodCodecWarning && vodCodecWarning.codecOnlySupported === true;
             const codecFailure = currentIsVod
-                ? (CODEC_ERROR_CODES.includes(errCodeNum) && !directLoadNetworkAmbiguous)
+                ? (CODEC_ERROR_CODES.includes(errCodeNum) && !directLoadNetworkAmbiguous && !dashAudioCodecAmbiguous)
                 : !livePlayed;
             if (vodCodecWarning && codecFailure) {
                 reportCodecFailure(event);
@@ -1339,10 +1354,10 @@
         // 25 s. Shaka plays only DASH here (live HLS uses the native player) and reads this when
         // the player is created, so it has to be in the config given to context.start.
         if (LITE_DEVICE) {
-            playbackConfig.shakaConfig = { streaming: { bufferingGoal: 8, rebufferingGoal: 2, bufferBehind: 2 } };
+            playbackConfig.shakaConfig = { streaming: { bufferingGoal: 8, rebufferingGoal: 2, bufferBehind: 2, retryParameters: VOD_SHAKA_RETRY } };
             console.log('[EasyChannel IPTV Receiver] low-memory/lite device: small VOD buffer', playbackConfig.shakaConfig.streaming);
         } else {
-            playbackConfig.shakaConfig = { streaming: { bufferingGoal: 12, rebufferingGoal: 2, bufferBehind: 15 } };
+            playbackConfig.shakaConfig = { streaming: { bufferingGoal: 12, rebufferingGoal: 2, bufferBehind: 15, retryParameters: VOD_SHAKA_RETRY } };
         }
 
         context.start({
