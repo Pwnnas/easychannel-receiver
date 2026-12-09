@@ -166,7 +166,7 @@
         const context = cast.framework.CastReceiverContext.getInstance();
         const playerManager = context.getPlayerManager();
         // Sent in CAPABILITIES so the sender's log shows which receiver a (possibly cached) TV runs.
-        const RECEIVER_VERSION = 2026112901;
+        const RECEIVER_VERSION = 2026120901;
         // Older Chromecasts (gen 1-3: no HEVC, 512 MB, weak GPU) and 1 GB / 1080p-only Android TV
         // sticks (e.g. Xiaomi TV Stick HD, Mi TV Stick) get a lighter overlay without channel logos
         // and a smaller Shaka MSE buffer so 1080p50 streams stay within RAM without OOM/stalling.
@@ -419,6 +419,8 @@
         let vodCodecReported = false;
         // A live channel reached PLAYING since its LOAD: later errors are not about the codec.
         let livePlayed = false;
+        // True when the sender already converted Dolby audio to AAC on a live retry.
+        let currentLiveDolbyConverted = false;
         // True once the phone's live proxy answered HTTP 410 (channel switch or stop in progress);
         // suppresses the stale stream's error overlay, report, and follow-up 905 until the next LOAD.
         let liveProxyRetired = false;
@@ -773,6 +775,7 @@
             vodCodecWarningTimer = null;
             vodCodecReported = false;
             livePlayed = false;
+            currentLiveDolbyConverted = customData?.liveDolbyConverted === true;
             liveProxyRetired = false;
             cachedVideoEl = null;
             if (loadCompleteTimer) clearTimeout(loadCompleteTimer);
@@ -863,16 +866,23 @@
                 const height = Number(customData.videoHeight) > 0 ? Number(customData.videoHeight) : undefined;
                 const frameRate = Number(customData.videoFrameRate) > 0 ? Number(customData.videoFrameRate) : undefined;
                 let supported = true;
+                let codecOnlySupported = true;
                 try {
                     supported = context.canDisplayType('video/mp4', codecs, width, height, frameRate);
+                    codecOnlySupported = Boolean(context.canDisplayType('video/mp4', codecs));
                 } catch (e) {
                     (console.warn || console.log || (() => {}))('[EasyChannel IPTV Receiver] canDisplayType check failed:', e);
+                    codecOnlySupported = supported;
                 }
                 // canDisplayType cannot be asked about interlaced video, which an older Chromecast does
-                // not show (1080i); the sender marks it, and it is doubted the same way.
+                // not show (1080i); Android TV / Google TV devices support hardware deinterlacing, so
+                // only non-Android Cast devices arm the doubted-start check for interlaced streams.
                 const interlaced = customData.videoInterlaced === true;
-                console.log('[EasyChannel IPTV Receiver] live canDisplayType result:', { codecs, width, height, frameRate, interlaced, supported });
-                if (!supported || interlaced) {
+                const isAndroidTv = /Android/i.test(navigator.userAgent || '');
+                console.log('[EasyChannel IPTV Receiver] live canDisplayType result:', {
+                    codecs, width, height, frameRate, interlaced, isAndroidTv, supported, codecOnlySupported
+                });
+                if (!codecOnlySupported || (interlaced && !isAndroidTv)) {
                     vodCodecWarning = {
                         type: 'LIVE_UNSUPPORTED_CODEC',
                         contentId: media?.contentId || media?.contentUrl || '',
@@ -880,7 +890,8 @@
                         width: width,
                         height: height,
                         frameRate: frameRate,
-                        interlaced: interlaced
+                        interlaced: interlaced,
+                        codecOnlySupported: codecOnlySupported
                     };
                 }
             }
@@ -945,7 +956,8 @@
         });
 
         // Apply per-load playback & buffer tuning dynamically (covers devices detected as lite after context.start).
-        const VOD_SHAKA_RETRY = { maxAttempts: 4, baseDelay: 1000, backoffFactor: 2, timeout: 45000 };
+        const SHAKA_RETRY = { maxAttempts: 4, baseDelay: 1000, backoffFactor: 2, timeout: 45000 };
+        const VOD_SHAKA_RETRY = SHAKA_RETRY;
         if (typeof playerManager.setMediaPlaybackInfoHandler === 'function') {
             playerManager.setMediaPlaybackInfoHandler((loadRequestData, config) => {
                 refreshLiteDevice();
@@ -953,9 +965,14 @@
                 const isVod = customData?.vod === true;
                 config.autoResumeDuration = isVod ? 3 : 2;
                 if (LITE_DEVICE) {
-                    config.shakaConfig = { streaming: Object.assign({ bufferingGoal: 8, rebufferingGoal: 2, bufferBehind: 2 }, isVod ? { retryParameters: VOD_SHAKA_RETRY } : {}) };
+                    config.shakaConfig = { streaming: { bufferingGoal: 8, rebufferingGoal: 2, bufferBehind: 2, retryParameters: SHAKA_RETRY } };
                 } else if (isVod) {
-                    config.shakaConfig = { streaming: { bufferingGoal: 12, rebufferingGoal: 2, bufferBehind: 15, retryParameters: VOD_SHAKA_RETRY } };
+                    config.shakaConfig = { streaming: { bufferingGoal: 12, rebufferingGoal: 2, bufferBehind: 15, retryParameters: SHAKA_RETRY } };
+                } else {
+                    const existingStreaming = (config.shakaConfig && config.shakaConfig.streaming) || {};
+                    config.shakaConfig = Object.assign({}, config.shakaConfig || {}, {
+                        streaming: Object.assign({}, existingStreaming, { retryParameters: SHAKA_RETRY })
+                    });
                 }
                 return config;
             });
@@ -1279,9 +1296,12 @@
                 vodCodecWarning && vodCodecWarning.codecOnlySupported === true;
             const dashAudioCodecAmbiguous = currentIsVod && currentVodGateway && errCodeNum === 420 &&
                 vodCodecWarning && vodCodecWarning.codecOnlySupported === true;
+            const liveDolbyRetryable = !currentIsVod && !livePlayed && !currentLiveDolbyConverted &&
+                (errCodeNum === 410 || netDetail.shaka === 4032) &&
+                (!vodCodecWarning || vodCodecWarning.codecOnlySupported !== false);
             const codecFailure = currentIsVod
                 ? (CODEC_ERROR_CODES.includes(errCodeNum) && !directLoadNetworkAmbiguous && !dashAudioCodecAmbiguous)
-                : !livePlayed;
+                : (!livePlayed && !liveDolbyRetryable);
             if (vodCodecWarning && codecFailure) {
                 reportCodecFailure(event);
                 return;
