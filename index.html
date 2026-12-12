@@ -916,15 +916,15 @@
                     (console.warn || console.log || (() => {}))('[EasyChannel IPTV Receiver] canDisplayType check failed:', e);
                     codecOnlySupported = supported;
                 }
-                // canDisplayType cannot be asked about interlaced video, which an older Chromecast does
-                // not show (1080i); Android TV / Google TV devices support hardware deinterlacing, so
-                // only non-Android Cast devices arm the doubted-start check for interlaced streams.
+                // Interlaced 1080i failed on an older Chromecast (gen 3) only because of Shaka's 1084-line
+                // size (SHAKA_HEIGHT_FIX): with the size fixed, gen 3 and the Xiaomi stick play it. Only if
+                // that fix could not be installed is a non-Android device's 1080i start still doubted.
                 const interlaced = customData.videoInterlaced === true;
                 const isAndroidTv = /Android/i.test(navigator.userAgent || '');
                 console.log('[EasyChannel IPTV Receiver] live canDisplayType result:', {
                     codecs, width, height, frameRate, interlaced, isAndroidTv, supported, codecOnlySupported
                 });
-                if (!codecOnlySupported || (interlaced && !isAndroidTv)) {
+                if (!codecOnlySupported || (interlaced && !isAndroidTv && !DISPLAY_TYPE_FIX)) {
                     vodCodecWarning = {
                         type: 'LIVE_UNSUPPORTED_CODEC',
                         contentId: media?.contentId || media?.contentUrl || '',
@@ -1415,8 +1415,8 @@
         // Chromium caps an H.264 MSE video buffer at 30 MiB on Cast. Gateway VOD segments are 10 s
         // and 4-7 MB, so Shaka's default goal plus 30 s kept behind reaches the cap; appends then
         // fail and playback ends in error 100. An older Chromecast (no HEVC) keeps the total near
-        // 25 s. Shaka plays only DASH here (live HLS uses the native player) and reads this when
-        // the player is created, so it has to be in the config given to context.start.
+        // 25 s. Shaka plays both live HLS and DASH VOD here and reads this when the player is
+        // created, so it has to be in the config given to context.start (and per load, below).
         if (LITE_DEVICE) {
             playbackConfig.shakaConfig = { ignoreHardwareResolution: true, streaming: { bufferingGoal: 8, rebufferingGoal: 2, bufferBehind: 2, retryParameters: VOD_SHAKA_RETRY } };
             console.log('[EasyChannel IPTV Receiver] low-memory/lite device: small VOD buffer', playbackConfig.shakaConfig.streaming);
