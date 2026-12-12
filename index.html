@@ -166,7 +166,7 @@
         const context = cast.framework.CastReceiverContext.getInstance();
         const playerManager = context.getPlayerManager();
         // Sent in CAPABILITIES so the sender's log shows which receiver a (possibly cached) TV runs.
-        const RECEIVER_VERSION = 2026121201;
+        const RECEIVER_VERSION = 2026121202;
         // CAF plays HLS with Shaka (use_shaka_for_hls is on by default). Shaka 4.15 reads the picture
         // size of H.264 in a TS segment with the progressive crop unit, so interlaced 1080i (crop 2 x 4
         // lines) comes out as 1920x1084. On a 1080p-only device (Xiaomi TV Stick HD) canDisplayType
@@ -477,9 +477,13 @@
         // or channel names. The server keeps only the fields it knows and stores no IP address.
         const REPORT_URL = 'https://easychannel-demo.sharedevil.org/cast-report';
         const REPORT_LIMIT = 40;
+        // 'ok' reports have their own share: a session of many channel switches must not use up
+        // the budget and leave a later failure unreported.
+        const OK_REPORT_LIMIT = 20;
         const REPORT_PLAYED_AFTER_MS = 20000;
         const reportSession = Math.random().toString(36).slice(2, 12);
         let reportsSent = 0;
+        let okReportsSent = 0;
         let reportMedia = null;
         let reportLoadAt = 0;
         let reportStartupMs = undefined;
@@ -541,8 +545,13 @@
             return reportCaps;
         }
         function sendReport(kind, details) {
-            if (reportsSent >= REPORT_LIMIT) return;
-            reportsSent++;
+            if (kind === 'ok') {
+                if (okReportsSent >= OK_REPORT_LIMIT) return;
+                okReportsSent++;
+            } else {
+                if (reportsSent >= REPORT_LIMIT) return;
+                reportsSent++;
+            }
             try {
                 const body = JSON.stringify(Object.assign({ kind: kind, receiver: RECEIVER_VERSION, session: reportSession,
                     ua: navigator.userAgent, caps: deviceCaps() }, reportMedia || {}, details || {}));
@@ -773,6 +782,14 @@
             } catch (error) {
                 console.warn('[EasyChannel IPTV Receiver] Subtitle preference pending:', error);
             }
+        }
+        // getActiveTrack throws while the player has no track info; the overlay must not stop the
+        // PLAYING or LOAD_COMPLETE handler that asks (reports, track list) on such a stream.
+        function activeAudioLabel() {
+            try {
+                const audio = playerManager.getAudioTracksManager().getActiveTrack();
+                return audio ? (audio.name || audio.language || 'Standard') : 'Standard';
+            } catch (_) { return 'Standard'; }
         }
         // Overlay line that names the audio and subtitle currently playing on the TV.
         function currentTrackSummary() {
@@ -1084,8 +1101,7 @@
                 applyLiveAudioPreference();
             }
 
-            const currentActive = audioManager.getActiveTrack();
-            const langLabel = currentActive ? (currentActive.name || currentActive.language || 'Standard') : 'Standard';
+            const langLabel = activeAudioLabel();
             if (!currentIsVod) {
                 showOverlay((titleEl || document.getElementById('channel-title')).textContent, tr('playing') + ' • ' + langLabel, null, 5000, 'state-playing');
             }
@@ -1290,8 +1306,7 @@
                 errorOverlayShown = false;
                 (overlayEl || document.getElementById('channel-overlay')).classList.remove('visible');
             } else if (firstPlay) {
-                const activeAudio = playerManager.getAudioTracksManager().getActiveTrack();
-                const langLabel = activeAudio ? (activeAudio.name || activeAudio.language || 'Standard') : 'Standard';
+                const langLabel = activeAudioLabel();
                 showOverlay((titleEl || document.getElementById('channel-title')).textContent, tr('playing') + ' • ' + langLabel, null, 4000, 'state-playing');
             } else {
                 const overlay = overlayEl || document.getElementById('channel-overlay');
