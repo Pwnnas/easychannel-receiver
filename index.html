@@ -28,44 +28,6 @@
             --watermark-image: none;
         }
 
-        /* A stall during playback: three small dots in a corner instead of the channel banner.
-           The dots fade (opacity only): a moving transform on a layer above the video has blanked
-           the Chromecast picture before, opacity is what the banner already uses. */
-        #buffer-indicator {
-            position: absolute;
-            right: 56px;
-            bottom: 48px;
-            display: flex;
-            gap: 8px;
-            padding: 10px 14px;
-            border-radius: 18px;
-            background: rgba(13, 32, 55, 0.85);
-            z-index: 101;
-            opacity: 0;
-            visibility: hidden;
-            transition: opacity 0.25s ease-in-out, visibility 0s linear 0.25s;
-            pointer-events: none;
-        }
-        #buffer-indicator.visible {
-            opacity: 1;
-            visibility: visible;
-            transition: opacity 0.25s ease-in-out;
-        }
-        #buffer-indicator span {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            background: #FFD166;
-            opacity: 0.25;
-        }
-        #buffer-indicator.visible span { animation: ec-buffer-dot 1.2s infinite ease-in-out; }
-        #buffer-indicator.visible span:nth-child(2) { animation-delay: 0.2s; }
-        #buffer-indicator.visible span:nth-child(3) { animation-delay: 0.4s; }
-        @keyframes ec-buffer-dot {
-            0%, 80%, 100% { opacity: 0.25; }
-            40% { opacity: 1; }
-        }
-
         #channel-overlay {
             position: absolute;
             top: 48px;
@@ -196,8 +158,6 @@
         </div>
     </div>
 
-    <div id="buffer-indicator" aria-hidden="true"><span></span><span></span><span></span></div>
-
     <cast-media-player id="media-player"></cast-media-player>
 
     <script>
@@ -206,7 +166,7 @@
         const context = cast.framework.CastReceiverContext.getInstance();
         const playerManager = context.getPlayerManager();
         // Sent in CAPABILITIES so the sender's log shows which receiver a (possibly cached) TV runs.
-        const RECEIVER_VERSION = 2026121302;
+        const RECEIVER_VERSION = 2026121303;
         // CAF plays HLS with Shaka (use_shaka_for_hls is on by default). Shaka 4.15 reads the picture
         // size of H.264 in a TS segment with the progressive crop unit, so interlaced 1080i (crop 2 x 4
         // lines) comes out as 1920x1084. On a 1080p-only device (Xiaomi TV Stick HD) canDisplayType
@@ -330,13 +290,7 @@
         let bufferingOverlayTimer = null;
         // An error overlay stays up until playback resumes: a live stream often recovers by itself.
         let errorOverlayShown = false;
-        function setBufferIndicator(on) {
-            const el = document.getElementById('buffer-indicator');
-            if (el) el.classList.toggle('visible', Boolean(on));
-        }
-
         function showOverlay(title, status, logoUrl, durationMs = 6000, stateClass = '') {
-            setBufferIndicator(false);
             errorOverlayShown = stateClass === 'state-error';
             const overlay = overlayEl || document.getElementById('channel-overlay');
             const tEl = titleEl || document.getElementById('channel-title');
@@ -643,7 +597,6 @@
             refreshOverlayTimer = null;
             if (bufferingOverlayTimer) clearTimeout(bufferingOverlayTimer);
             bufferingOverlayTimer = null;
-            setBufferIndicator(false);
             cachedVideoEl = null;
             stopDoubtedWatch();
             stopVodFrameWatch();
@@ -895,7 +848,6 @@
             refreshOverlayTimer = null;
             if (bufferingOverlayTimer) clearTimeout(bufferingOverlayTimer);
             bufferingOverlayTimer = null;
-            setBufferIndicator(false);
             stopVodFrameWatch();
             refreshLiteDevice();
             if (media) {
@@ -1296,21 +1248,15 @@
             }
         }, 1000);
 
-        // Debounced buffering indicator so real stalls (>1.5s) show the corner dots without flashing on micro-buffers.
+        // A stall during playback shows only the player's own buffering ring: the channel banner is
+        // for channel switches. A loading banner still up when the stall ends is closed.
         if (cast.framework.events.EventType.BUFFERING) {
             playerManager.addEventListener(cast.framework.events.EventType.BUFFERING, (event) => {
                 if (bufferingOverlayTimer) {
                     clearTimeout(bufferingOverlayTimer);
                     bufferingOverlayTimer = null;
                 }
-                if (event && event.isBuffering) {
-                    if (livePlayed || (currentIsVod && reportStartupMs !== undefined)) {
-                        bufferingOverlayTimer = setTimeout(() => {
-                            if (!errorOverlayShown) setBufferIndicator(true);
-                        }, 1500);
-                    }
-                } else if (!errorOverlayShown && (livePlayed || reportStartupMs !== undefined)) {
-                    setBufferIndicator(false);
+                if (event && !event.isBuffering && !errorOverlayShown && (livePlayed || reportStartupMs !== undefined)) {
                     const overlay = overlayEl || document.getElementById('channel-overlay');
                     if (overlay.classList.contains('state-loading')) {
                         overlay.classList.remove('visible');
@@ -1338,7 +1284,6 @@
                 clearTimeout(bufferingOverlayTimer);
                 bufferingOverlayTimer = null;
             }
-            setBufferIndicator(false);
             const firstPlay = !livePlayed && !currentIsVod;
             if (!currentIsVod) {
                 livePlayed = true;
