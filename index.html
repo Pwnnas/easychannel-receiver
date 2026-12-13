@@ -166,7 +166,7 @@
         const context = cast.framework.CastReceiverContext.getInstance();
         const playerManager = context.getPlayerManager();
         // Sent in CAPABILITIES so the sender's log shows which receiver a (possibly cached) TV runs.
-        const RECEIVER_VERSION = 2026121202;
+        const RECEIVER_VERSION = 2026121301;
         // CAF plays HLS with Shaka (use_shaka_for_hls is on by default). Shaka 4.15 reads the picture
         // size of H.264 in a TS segment with the progressive crop unit, so interlaced 1080i (crop 2 x 4
         // lines) comes out as 1920x1084. On a 1080p-only device (Xiaomi TV Stick HD) canDisplayType
@@ -185,7 +185,12 @@
             if (badRate) fixed = fixed.replace(/;\s*framerate=[^;]*/i, '');
             return fixed;
         }
+        // Only on Android TV (Xiaomi stick, Chromecast with Google TV): an older Chromecast (gen 3) passes
+        // the corrected size and then shows 1080i as a broken picture, so there it must keep failing
+        // with Shaka's 4032 and the app's "TV cannot show this channel" message (2026-12-13).
+        const ANDROID_TV_RECEIVER = /Android/i.test(navigator.userAgent || '');
         function installDisplayTypeFix() {
+            if (!ANDROID_TV_RECEIVER) return false;
             try {
                 const platform = window.cast && cast.__platform__;
                 if (!platform || typeof platform.canDisplayType !== 'function') return false;
@@ -933,9 +938,9 @@
                     (console.warn || console.log || (() => {}))('[EasyChannel IPTV Receiver] canDisplayType check failed:', e);
                     codecOnlySupported = supported;
                 }
-                // Interlaced 1080i failed on an older Chromecast (gen 3) only because of Shaka's 1084-line
-                // size (SHAKA_HEIGHT_FIX): with the size fixed, gen 3 and the Xiaomi stick play it. Only if
-                // that fix could not be installed is a non-Android device's 1080i start still doubted.
+                // Interlaced 1080i: Android TV devices play it once Shaka's 1084-line size is fixed
+                // (SHAKA_HEIGHT_FIX). An older Chromecast (gen 3) decodes it into a broken picture, so
+                // there the fix is not installed and a 1080i start is doubted (LIVE_UNSUPPORTED_CODEC).
                 const interlaced = customData.videoInterlaced === true;
                 const isAndroidTv = /Android/i.test(navigator.userAgent || '');
                 console.log('[EasyChannel IPTV Receiver] live canDisplayType result:', {
