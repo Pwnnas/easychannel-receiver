@@ -166,7 +166,7 @@
         const context = cast.framework.CastReceiverContext.getInstance();
         const playerManager = context.getPlayerManager();
         // Sent in CAPABILITIES so the sender's log shows which receiver a (possibly cached) TV runs.
-        const RECEIVER_VERSION = 2026121303;
+        const RECEIVER_VERSION = 2026121304;
         // CAF plays HLS with Shaka (use_shaka_for_hls is on by default). Shaka 4.15 reads the picture
         // size of H.264 in a TS segment with the progressive crop unit, so interlaced 1080i (crop 2 x 4
         // lines) comes out as 1920x1084. On a 1080p-only device (Xiaomi TV Stick HD) canDisplayType
@@ -1022,6 +1022,7 @@
         // Apply per-load playback & buffer tuning dynamically (covers devices detected as lite after context.start).
         const SHAKA_RETRY = { maxAttempts: 4, baseDelay: 1000, backoffFactor: 2, timeout: 45000 };
         const VOD_SHAKA_RETRY = SHAKA_RETRY;
+        const LITE_LIVE_REBUFFER = 5;
         if (typeof playerManager.setMediaPlaybackInfoHandler === 'function') {
             playerManager.setMediaPlaybackInfoHandler((loadRequestData, config) => {
                 refreshLiteDevice();
@@ -1029,7 +1030,10 @@
                 const isVod = customData?.vod === true;
                 config.autoResumeDuration = isVod ? 3 : 2;
                 if (LITE_DEVICE) {
-                    config.shakaConfig = { ignoreHardwareResolution: true, streaming: { bufferingGoal: 8, rebufferingGoal: 2, bufferBehind: 2, retryParameters: SHAKA_RETRY } };
+                    // Live on a weak device (Xiaomi stick, gen 3): start and resume only with 5 s in hand.
+                    // With 2 s a device that decodes near real time ran dry again at once and stalled
+                    // several times in the first 10-20 s (seen 2026-12-13). The buffer kept (8 s) is unchanged.
+                    config.shakaConfig = { ignoreHardwareResolution: true, streaming: { bufferingGoal: 8, rebufferingGoal: isVod ? 2 : LITE_LIVE_REBUFFER, bufferBehind: 2, retryParameters: SHAKA_RETRY } };
                 } else if (isVod) {
                     config.shakaConfig = { ignoreHardwareResolution: true, streaming: { bufferingGoal: 12, rebufferingGoal: 2, bufferBehind: 15, retryParameters: SHAKA_RETRY } };
                 } else {
